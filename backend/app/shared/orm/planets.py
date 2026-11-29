@@ -34,8 +34,7 @@ class PlanetRow(Base):
             unique=True,
             postgresql_where=text("is_home"),
         ),
-        # One planet for each position (docs/adr/0118). The coordinates are
-        # nullable until the backend sets them for each new planet.
+        # One planet for each position (docs/adr/0118).
         UniqueConstraint("galaxy", "system", "position", name="uq_planets_coordinates"),
         CheckConstraint("galaxy >= 1", name="galaxy_positive"),
         CheckConstraint("system >= 1", name="system_positive"),
@@ -46,7 +45,7 @@ class PlanetRow(Base):
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(40))
     is_home: Mapped[bool] = mapped_column(Boolean, default=False)
-    galaxy: Mapped[int | None] = mapped_column(Integer)
-    system: Mapped[int | None] = mapped_column(Integer)
-    position: Mapped[int | None] = mapped_column(Integer)
+    galaxy: Mapped[int] = mapped_column(Integer)
+    system: Mapped[int] = mapped_column(Integer)
+    position: Mapped[int] = mapped_column(Integer)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

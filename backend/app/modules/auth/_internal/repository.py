@@ -13,8 +13,6 @@ _USERNAME_CONSTRAINT = "users_username_key"
 
 
 def _to_user(row: UserRow) -> User:
-    # Nullable only until the backend sets it for each new row (docs/adr/0118).
-    assert row.username is not None
     return User(id=row.id, email=row.email, username=row.username, password_hash=row.password_hash)
 
 

@@ -328,11 +328,8 @@ export interface components {
             /** Format: email */
             email: string;
             password: string;
-            /**
-             * @description The public name of the player (docs/adr/0118). Unique. Optional
-             *     only until the frontend sends it. The cleanup makes it required.
-             */
-            username?: components["schemas"]["Username"];
+            /** @description The public name of the player (docs/adr/0118). Unique. */
+            username: components["schemas"]["Username"];
         };
         Username: string;
         User: {
@@ -714,6 +711,18 @@ export interface operations {
             };
             /** @description No valid session. */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /**
+             * @description The user has no planet, and no position from 4 to 12 is free in
+             *     the universe (docs/adr/0118).
+             */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

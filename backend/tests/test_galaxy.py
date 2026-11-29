@@ -27,9 +27,7 @@ def fill_position(session: Session, galaxy: int, system: int, position: int) -> 
     session.add(user)
     session.flush()
     session.add(
-        PlanetRow(
-            user_id=user.id, name="Filler", galaxy=galaxy, system=system, position=position
-        )
+        PlanetRow(user_id=user.id, name="Filler", galaxy=galaxy, system=system, position=position)
     )
 
 
