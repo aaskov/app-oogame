@@ -38,9 +38,7 @@ def start(
     if game_speed is not None:
         set_game_speed(app, game_speed)
     planet_id = home_planet(client)
-    set_vault(
-        session, planet_id, metal=10000, crystal=10000, deuterium=1000, updated_at=BASE_TIME
-    )
+    set_vault(session, planet_id, metal=10000, crystal=10000, deuterium=1000, updated_at=BASE_TIME)
     if shipyard_level:
         set_building_level(session, planet_id, "shipyard", shipyard_level)
     set_clock(app, BASE_TIME)

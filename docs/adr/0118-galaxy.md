@@ -53,7 +53,8 @@ reason: the register form of today does not send it.
    and requires the username. The frontend issue sends it.
 2. **Contract (the cleanup).** A migration makes the four columns
    `NOT NULL`. The contract makes `Registration.username` required and
-   removes the flags.
+   removes the flags (done after #84 and #85, in migration
+   `0faa5d86af97`).
 
 ## Consequences
 

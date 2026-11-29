@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: app-oogame
-  version: 0.11.0
+  version: 0.11.1
   description: |
     The contract between the backend and the frontend. Architect-owned.
     x-planned: true marks an operation that is not built yet. check:contracts
@@ -23,7 +23,6 @@ paths:
   /auth/register:
     post:
       operationId: register
-      x-planned: true
       summary: Create a user. It does not log the user in.
       requestBody:
         required: true
@@ -50,7 +49,6 @@ paths:
   /auth/login:
     post:
       operationId: login
-      x-planned: true
       summary: Log in. The response sets the httpOnly session cookie.
       requestBody:
         required: true
@@ -90,7 +88,6 @@ paths:
   /auth/me:
     get:
       operationId: read_me
-      x-planned: true
       summary: Return the user of the session cookie.
       responses:
         "200":
@@ -109,7 +106,6 @@ paths:
   /planets:
     get:
       operationId: list_planets
-      x-planned: true
       summary: List the planets of the logged-in user.
       description: |
         If the user has no planets, the call first creates the home planet
@@ -128,6 +124,14 @@ paths:
                   $ref: "#/components/schemas/Planet"
         "401":
           description: No valid session.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+        "503":
+          description: |
+            The user has no planet, and no position from 4 to 12 is free in
+            the universe (docs/adr/0118).
           content:
             application/json:
               schema:
@@ -373,7 +377,6 @@ paths:
           minimum: 1
     get:
       operationId: read_galaxy_system
-      x-planned: true
       summary: Show the 15 positions of one solar system. A logged-in user can see each system.
       description: |
         Only public data: the planet name and the username of the owner.
@@ -466,7 +469,7 @@ components:
 
     Registration:
       type: object
-      required: [email, password]
+      required: [email, password, username]
       properties:
         email:
           type: string
@@ -477,9 +480,7 @@ components:
           minLength: 8
           maxLength: 128
         username:
-          description: |
-            The public name of the player (docs/adr/0118). Unique. Optional
-            only until the frontend sends it. The cleanup makes it required.
+          description: The public name of the player (docs/adr/0118). Unique.
           $ref: "#/components/schemas/Username"
 
     Username:

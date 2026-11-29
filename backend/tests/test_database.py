@@ -9,7 +9,7 @@ def test_database_answers(session: Session) -> None:
 
 
 def test_users_table_exists(session: Session) -> None:
-    session.add(UserRow(email="fixture@example.com", password_hash="x"))
+    session.add(UserRow(email="fixture@example.com", username="fixture", password_hash="x"))
     session.flush()
 
     assert session.query(UserRow).filter_by(email="fixture@example.com").count() == 1

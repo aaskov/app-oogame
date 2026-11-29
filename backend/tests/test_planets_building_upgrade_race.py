@@ -51,9 +51,28 @@ def test_two_building_upgrades_at_the_same_time_only_one_succeeds(
 
     setup = Session(engine)
     try:
-        setup.add(UserRow(id=user_id, email=f"{uuid4()}@example.com", password_hash="x"))
+        setup.add(
+            UserRow(
+                id=user_id,
+                email=f"{uuid4()}@example.com",
+                username=uuid4().hex[:20],
+                password_hash="x",
+            )
+        )
         setup.flush()
-        setup.add(PlanetRow(id=planet_id, user_id=user_id, name="Homeworld", is_home=True))
+        # A system outside the universe of the settings, so that the
+        # coordinates cannot collide with another test (docs/adr/0118).
+        setup.add(
+            PlanetRow(
+                id=planet_id,
+                user_id=user_id,
+                name="Homeworld",
+                is_home=True,
+                galaxy=1,
+                system=1000 + uuid4().int % 1_000_000,
+                position=1,
+            )
+        )
         setup.flush()
         setup.add(VaultRow(planet_id=planet_id, **SOLAR_PLANT_LEVEL_0_COST))
         setup.commit()

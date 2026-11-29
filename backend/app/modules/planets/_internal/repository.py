@@ -26,10 +26,6 @@ from app.shared.orm.vaults import START_CRYSTAL, START_DEUTERIUM, START_METAL, V
 
 
 def _to_planet(row: PlanetRow) -> Planet:
-    # Nullable only until the backend sets them for each new row (docs/adr/0118).
-    assert row.galaxy is not None
-    assert row.system is not None
-    assert row.position is not None
     return Planet(
         id=row.id,
         name=row.name,
@@ -85,9 +81,6 @@ class PlanetRepository:
         )
         result: set[tuple[int, int, int]] = set()
         for galaxy, system, position in rows:
-            assert galaxy is not None
-            assert system is not None
-            assert position is not None
             result.add((galaxy, system, position))
         return result
 
@@ -144,8 +137,6 @@ class PlanetRepository:
         )
         result: dict[int, tuple[str, str]] = {}
         for position, name, username in rows:
-            assert position is not None
-            assert username is not None
             result[position] = (name, username)
         return result
 
