@@ -19,6 +19,8 @@ class Settings(BaseSettings):
     # The size of the universe (docs/adr/0118). Each system has 15 positions.
     galaxies: int = Field(default=1, ge=1)
     systems_per_galaxy: int = Field(default=50, ge=1)
+    # The fleets in flight that each player can have at one time (docs/adr/0119).
+    max_fleets: int = Field(default=3, ge=1)
 
 
 @lru_cache

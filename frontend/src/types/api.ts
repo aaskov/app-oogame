@@ -311,6 +311,86 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/fleets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Show the fleets of the logged-in user, and the fleets that fly to the planets of the user.
+         * @description The server first completes the fleet events that are due
+         *     (docs/adr/0119). An incoming fleet shows only the sender, the start,
+         *     the target, and the arrival time. It never shows the ships or the
+         *     cargo.
+         */
+        get: operations["list_fleets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/planets/{planet_id}/fleets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                planet_id: components["parameters"]["PlanetId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send a fleet with cargo from one planet of the logged-in user to a planet at the target coordinates.
+         * @description The server first completes the events that are due and adds the
+         *     production up to now. Then it takes the ships from the planet, and
+         *     the cargo and the fuel for the outbound and the return flight from
+         *     the vault, in one transaction (docs/adr/0119). The mission is
+         *     transport: at the arrival, the cargo goes into the target vault, and
+         *     the ships fly back.
+         */
+        post: operations["send_fleet"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/planets/{planet_id}/fleets/preview": {
+        parameters: {
+            query: {
+                galaxy: number;
+                system: number;
+                position: number;
+                small_cargo?: number;
+                light_fighter?: number;
+            };
+            header?: never;
+            path: {
+                planet_id: components["parameters"]["PlanetId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * Show the distance, the flight time, the fuel, and the cargo capacity of a fleet before it is sent.
+         * @description The formulas of docs/adr/0119. Nothing changes. The server does not
+         *     check that a planet is at the target, or that the planet has the
+         *     ships.
+         */
+        get: operations["preview_fleet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -504,6 +584,77 @@ export interface components {
         };
         ResearchStart: {
             research: components["schemas"]["Research"];
+            vault: components["schemas"]["Vault"];
+        };
+        /** @enum {string} */
+        Mission: "transport";
+        /** @description The number of ships of each kind. At least one ship in all. */
+        FleetShips: {
+            small_cargo: number;
+            light_fighter: number;
+        };
+        FleetRequest: {
+            target: components["schemas"]["Coordinates"];
+            ships: components["schemas"]["FleetShips"];
+            /** @description The resources that the fleet carries to the target. */
+            cargo: components["schemas"]["Resources"];
+        };
+        FleetPreview: {
+            distance: number;
+            /** @description The time of one way. The return flight takes the same time. */
+            flight_seconds: number;
+            /** @description The deuterium for the outbound and the return flight. */
+            fuel: number;
+            /** @description The total of metal, crystal, and deuterium that the ships can carry. */
+            cargo_capacity: number;
+        };
+        Fleet: {
+            /** Format: uuid */
+            id: string;
+            mission: components["schemas"]["Mission"];
+            start: components["schemas"]["Coordinates"];
+            target: components["schemas"]["Coordinates"];
+            target_name: string;
+            ships: components["schemas"]["FleetShips"];
+            /** @description The cargo. All 0 after the arrival. */
+            cargo: components["schemas"]["Resources"];
+            /**
+             * @description outbound before the arrival, returning after it.
+             * @enum {string}
+             */
+            phase: "outbound" | "returning";
+            /** Format: date-time */
+            departs_at: string;
+            /** Format: date-time */
+            arrives_at: string;
+            /**
+             * Format: date-time
+             * @description At this time, the ships are back on the start planet.
+             */
+            returns_at: string;
+        };
+        /** @description A fleet of another player that flies to a planet of this player. No ships and no cargo. */
+        IncomingFleet: {
+            /** Format: uuid */
+            id: string;
+            mission: components["schemas"]["Mission"];
+            /** @description The sender. */
+            username: components["schemas"]["Username"];
+            start: components["schemas"]["Coordinates"];
+            target: components["schemas"]["Coordinates"];
+            /** Format: date-time */
+            arrives_at: string;
+        };
+        FleetOverview: {
+            /** @description The fleets of the player, sorted by the next event time. */
+            fleets: components["schemas"]["Fleet"][];
+            /** @description The fleets that are outbound to a planet of the player, sorted by the arrival time. */
+            incoming: components["schemas"]["IncomingFleet"][];
+            /** @description The maximum number of fleets of the player at one time. */
+            max_fleets: number;
+        };
+        FleetSent: {
+            fleet: components["schemas"]["Fleet"];
             vault: components["schemas"]["Vault"];
         };
         /**
@@ -1069,6 +1220,132 @@ export interface operations {
                 };
             };
             /** @description The galaxy or the system is not an integer of 1 or more. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    list_fleets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The fleets of the player and the incoming fleets. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetOverview"];
+                };
+            };
+            /** @description No valid session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+        };
+    };
+    send_fleet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                planet_id: components["parameters"]["PlanetId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FleetRequest"];
+            };
+        };
+        responses: {
+            /** @description The new fleet, and the vault of the start planet after the cargo and the fuel. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetSent"];
+                };
+            };
+            /** @description No valid session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: components["responses"]["PlanetNotFound"];
+            /** @description No planet is at the target, the target is the start planet, the planet has too few ships, the cargo is larger than the cargo capacity, the vault has too little for the cargo and the fuel, or the player has the maximum of fleets. Nothing changes. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            /** @description The planet ID is not a UUID, the coordinates are not valid, or the fleet has no ships. */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    preview_fleet: {
+        parameters: {
+            query: {
+                galaxy: number;
+                system: number;
+                position: number;
+                small_cargo?: number;
+                light_fighter?: number;
+            };
+            header?: never;
+            path: {
+                planet_id: components["parameters"]["PlanetId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The values of the fleet. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FleetPreview"];
+                };
+            };
+            /** @description No valid session. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            404: components["responses"]["PlanetNotFound"];
+            /** @description The planet ID is not a UUID, the coordinates are not valid, or the fleet has no ships. */
             422: {
                 headers: {
                     [name: string]: unknown;
