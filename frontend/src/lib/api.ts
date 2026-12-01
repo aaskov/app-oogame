@@ -36,6 +36,14 @@ export type Coordinates = components["schemas"]["Coordinates"];
 export type GalaxySystem = components["schemas"]["GalaxySystem"];
 export type GalaxyPosition = components["schemas"]["GalaxyPosition"];
 export type GalaxyPlanet = components["schemas"]["GalaxyPlanet"];
+export type Mission = components["schemas"]["Mission"];
+export type FleetShips = components["schemas"]["FleetShips"];
+export type FleetRequest = components["schemas"]["FleetRequest"];
+export type FleetPreview = components["schemas"]["FleetPreview"];
+export type Fleet = components["schemas"]["Fleet"];
+export type IncomingFleet = components["schemas"]["IncomingFleet"];
+export type FleetOverview = components["schemas"]["FleetOverview"];
+export type FleetSent = components["schemas"]["FleetSent"];
 export type Energy = components["schemas"]["Energy"];
 export type ApiError = components["schemas"]["Error"];
 
