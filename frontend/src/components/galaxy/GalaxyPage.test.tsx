@@ -18,15 +18,24 @@ afterEach(() => {
   push.mockClear();
 });
 
-function renderPage(routes: Parameters<typeof fakeFetch>[0]) {
-  const client = createApi(fakeFetch(routes));
-  render(
+function renderPage(routes: Parameters<typeof fakeFetch>[0], seen: Request[] = []) {
+  const client = createApi(fakeFetch(routes, seen));
+  const view = render(
     <AuthContext.Provider
       value={{ user: ada, loading: false, login: vi.fn(), register: vi.fn(), logout: vi.fn() }}
     >
       <GalaxyPage client={client} />
     </AuthContext.Provider>,
   );
+  const rerenderPage = () =>
+    view.rerender(
+      <AuthContext.Provider
+        value={{ user: ada, loading: false, login: vi.fn(), register: vi.fn(), logout: vi.fn() }}
+      >
+        <GalaxyPage client={client} />
+      </AuthContext.Provider>,
+    );
+  return { ...view, seen, rerenderPage };
 }
 
 describe("GalaxyPage", () => {
@@ -129,5 +138,93 @@ describe("GalaxyPage", () => {
     renderPage({ "GET /galaxy/1/23": { status: 200, body: galaxySystem } });
 
     expect((await screen.findByRole("button", { name: "Next system" })).className).toContain("min-h-11");
+  });
+
+  it("sends no request for a galaxy or system that is not a whole number of 1 or more", async () => {
+    useParams.mockReturnValue({ galaxy: "abc", system: "1" });
+    const { seen } = renderPage({ "GET /planets": { status: 200, body: [homePlanet] } });
+
+    expect((await screen.findByRole("alert")).textContent).toBe("This system was not found.");
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: "Go to the home system" })).toBeTruthy(),
+    );
+    expect(seen.some((request) => new URL(request.url).pathname === "/galaxy/abc/1")).toBe(false);
+    expect(seen.some((request) => new URL(request.url).pathname.startsWith("/galaxy/"))).toBe(false);
+  });
+
+  it("sends no request for a galaxy or system below 1", async () => {
+    useParams.mockReturnValue({ galaxy: "0", system: "0" });
+    const { seen } = renderPage({ "GET /planets": { status: 200, body: [homePlanet] } });
+
+    await screen.findByRole("alert");
+    expect(seen.some((request) => new URL(request.url).pathname.startsWith("/galaxy/"))).toBe(false);
+  });
+
+  it("shows an error message and a Try again button on a non-404 error, and reads again on click", async () => {
+    const { seen } = renderPage({
+      "GET /galaxy/1/23": [
+        { status: 500, body: { detail: "Boom" } },
+        { status: 200, body: galaxySystem },
+      ],
+    });
+
+    expect((await screen.findByRole("alert")).textContent).toBe("The galaxy could not be read.");
+    const retryButton = screen.getByRole("button", { name: "Try again" });
+    expect(retryButton.className).toContain("min-h-11");
+
+    fireEvent.click(retryButton);
+
+    await screen.findAllByRole("listitem");
+    expect(seen.filter((request) => new URL(request.url).pathname === "/galaxy/1/23")).toHaveLength(2);
+  });
+
+  it("shows an error message on a network error", async () => {
+    const client = createApi(() => Promise.reject(new Error("network down")));
+    render(
+      <AuthContext.Provider
+        value={{ user: ada, loading: false, login: vi.fn(), register: vi.fn(), logout: vi.fn() }}
+      >
+        <GalaxyPage client={client} />
+      </AuthContext.Provider>,
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toBe("The galaxy could not be read.");
+  });
+
+  it("shows a loading state before the system arrives, not an empty page", async () => {
+    renderPage({ "GET /galaxy/1/23": { status: 200, body: galaxySystem } });
+
+    expect(screen.getByRole("heading", { name: "Galaxy [1:23]" })).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/loading/i);
+    expect(screen.getByRole("button", { name: "Next system" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Previous system" })).toHaveProperty("disabled", true);
+
+    await screen.findAllByRole("listitem");
+    expect(screen.queryByRole("status")).toBeNull();
+  });
+
+  it("keeps the header and the buttons in place while it loads the next system, and disables them until it is done", async () => {
+    const { seen, rerenderPage } = renderPage({
+      "GET /galaxy/1/23": { status: 200, body: galaxySystem },
+      "GET /galaxy/1/24": { status: 200, body: { ...galaxySystem, system: 24 } },
+    });
+    await screen.findAllByRole("listitem");
+
+    useParams.mockReturnValue({ galaxy: "1", system: "24" });
+    rerenderPage();
+
+    expect(screen.getByRole("heading", { name: "Galaxy [1:24]" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Next system" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("button", { name: "Previous system" })).toHaveProperty("disabled", true);
+    expect(screen.getByRole("status").textContent).toMatch(/loading/i);
+
+    await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+    expect(screen.getByRole("button", { name: "Next system" })).toHaveProperty("disabled", false);
+    expect(screen.getByRole("button", { name: "Previous system" })).toHaveProperty("disabled", false);
+    expect(seen.map((request) => new URL(request.url).pathname)).toEqual([
+      "/planets",
+      "/galaxy/1/23",
+      "/galaxy/1/24",
+    ]);
   });
 });

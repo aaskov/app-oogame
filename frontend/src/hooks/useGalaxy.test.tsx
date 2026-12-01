@@ -59,6 +59,42 @@ describe("useGalaxy", () => {
     expect(result.current.error).toBe(404);
   });
 
+  it("sets the error status to 0 on a network error", async () => {
+    const client = createApi(() => Promise.reject(new Error("network down")));
+    const { result } = renderHook(() => useGalaxy(1, 23, client));
+
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    expect(result.current.system).toBeNull();
+    expect(result.current.error).toBe(0);
+  });
+
+  it("sends no request when the galaxy or the system is null", async () => {
+    const seen: Request[] = [];
+    const client = createApi(fakeFetch({}, seen));
+    const { result } = renderHook(() => useGalaxy(null, null, client));
+
+    expect(result.current.loading).toBe(false);
+    expect(result.current.system).toBeNull();
+    expect(result.current.error).toBeNull();
+    expect(seen).toHaveLength(0);
+  });
+
+  it("reads again when retry is called", async () => {
+    const seen: Request[] = [];
+    const client = createApi(
+      fakeFetch({ "GET /galaxy/1/23": { status: 500, body: { detail: "Boom" } } }, seen),
+    );
+    const { result } = renderHook(() => useGalaxy(1, 23, client));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.error).toBe(500);
+
+    result.current.retry();
+
+    await waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen.every((r) => new URL(r.url).pathname === "/galaxy/1/23")).toBe(true);
+  });
+
   it("reads again when the galaxy or system changes", async () => {
     const otherSystem = { ...system, system: 24 };
     const seen: Request[] = [];
