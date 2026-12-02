@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 
-import { useCountdown } from "@/hooks/useCountdown";
+import { formatDuration, useCountdown } from "@/hooks/useCountdown";
 import { useFleetSend } from "@/hooks/useFleetSend";
 import { useFleets } from "@/hooks/useFleets";
 import { useShipyard } from "@/hooks/useShipyard";
@@ -64,9 +64,17 @@ function parsePositiveInt(value: string): number | null {
   return parsed >= 1 ? parsed : null;
 }
 
-function FleetListItem({ fleet, onArrival }: { fleet: Fleet; onArrival: () => void }) {
+function FleetListItem({
+  fleet,
+  onArrival,
+  onReturn,
+}: {
+  fleet: Fleet;
+  onArrival: () => void;
+  onReturn: () => void;
+}) {
   const finishesAt = fleet.phase === "outbound" ? fleet.arrives_at : fleet.returns_at;
-  const countdownText = useCountdown(finishesAt, onArrival);
+  const countdownText = useCountdown(finishesAt, fleet.phase === "outbound" ? onArrival : onReturn, formatDuration);
 
   return (
     <li className="flex flex-col gap-1 border-b border-border pb-3">
@@ -85,7 +93,7 @@ function FleetListItem({ fleet, onArrival }: { fleet: Fleet; onArrival: () => vo
 }
 
 function IncomingFleetListItem({ fleet, onArrival }: { fleet: IncomingFleet; onArrival: () => void }) {
-  const countdownText = useCountdown(fleet.arrives_at, onArrival);
+  const countdownText = useCountdown(fleet.arrives_at, onArrival, formatDuration);
 
   return (
     <li className="flex flex-col gap-1 border-b border-border pb-3">
@@ -103,11 +111,13 @@ export function FleetView({
   client,
   prefillTarget,
   onSent,
+  reloadVault,
 }: {
   planetId: string | null;
   client?: typeof api;
   prefillTarget: Coordinates | null;
   onSent: (vault: Vault) => void;
+  reloadVault: () => void;
 }) {
   const { shipyard, loading: shipyardLoading, error: shipyardError, reload: reloadShipyard } = useShipyard(
     planetId,
@@ -308,8 +318,8 @@ export function FleetView({
         </fieldset>
         {effectivePreview && (
           <p className="text-sm text-muted">
-            Flight time: {effectivePreview.flight_seconds}s · Fuel: {format(effectivePreview.fuel)} deuterium ·
-            Cargo capacity: {format(effectivePreview.cargo_capacity)}
+            Flight time: {formatDuration(effectivePreview.flight_seconds)} · Fuel:{" "}
+            {format(effectivePreview.fuel)} deuterium · Cargo capacity: {format(effectivePreview.cargo_capacity)}
           </p>
         )}
         <button
@@ -325,18 +335,42 @@ export function FleetView({
         <p className="text-sm font-medium">
           {fleetsInFlight} / {maxFleets} fleets in flight
         </p>
-        <ul className="flex flex-col gap-3">
-          {(overview?.fleets ?? []).map((fleet) => (
-            <FleetListItem key={fleet.id} fleet={fleet} onArrival={reloadFleets} />
-          ))}
-        </ul>
+        {fleetsInFlight === 0 ? (
+          <p className="text-sm text-muted">No fleets in flight</p>
+        ) : (
+          <ul className="flex flex-col gap-3">
+            {(overview?.fleets ?? []).map((fleet) => (
+              <FleetListItem
+                key={fleet.id}
+                fleet={fleet}
+                onArrival={reloadFleets}
+                onReturn={() => {
+                  reloadFleets();
+                  reloadShipyard();
+                }}
+              />
+            ))}
+          </ul>
+        )}
       </section>
       <section aria-label="Incoming fleets" className="flex flex-col gap-3">
-        <ul className="flex flex-col gap-3">
-          {(overview?.incoming ?? []).map((fleet) => (
-            <IncomingFleetListItem key={fleet.id} fleet={fleet} onArrival={reloadFleets} />
-          ))}
-        </ul>
+        <h2 className="text-sm font-medium">Incoming fleets</h2>
+        {(overview?.incoming.length ?? 0) === 0 ? (
+          <p className="text-sm text-muted">No incoming fleets</p>
+        ) : (
+          <ul className="flex flex-col gap-3">
+            {(overview?.incoming ?? []).map((fleet) => (
+              <IncomingFleetListItem
+                key={fleet.id}
+                fleet={fleet}
+                onArrival={() => {
+                  reloadFleets();
+                  reloadVault();
+                }}
+              />
+            ))}
+          </ul>
+        )}
       </section>
     </div>
   );

@@ -17,7 +17,7 @@ function parseCoordinate(value: string | null): number | null {
 export function FleetPage({ client }: { client?: typeof api }) {
   const { id } = useParams<{ id: string }>();
   const searchParams = useSearchParams();
-  const { setVault } = useVaultContext();
+  const { setVault, reload: reloadVault } = useVaultContext();
 
   const galaxy = parseCoordinate(searchParams.get("galaxy"));
   const system = parseCoordinate(searchParams.get("system"));
@@ -27,7 +27,13 @@ export function FleetPage({ client }: { client?: typeof api }) {
 
   return (
     <div className="p-4">
-      <FleetView planetId={id} client={client} prefillTarget={prefillTarget} onSent={setVault} />
+      <FleetView
+        planetId={id}
+        client={client}
+        prefillTarget={prefillTarget}
+        onSent={setVault}
+        reloadVault={reloadVault}
+      />
     </div>
   );
 }

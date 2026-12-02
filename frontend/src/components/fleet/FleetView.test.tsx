@@ -7,6 +7,7 @@ import {
   fakeFetch,
   fleetSent,
   homeworld,
+  incomingFleet,
   outboundFleet,
   overview,
   preview,
@@ -37,10 +38,19 @@ function renderView(
   onSent = vi.fn(),
   prefillTarget: { galaxy: number; system: number; position: number } | null = null,
   seen: Request[] = [],
+  reloadVault = vi.fn(),
 ) {
   const client = createApi(fakeFetch(routes, seen));
-  render(<FleetView planetId={homeworld.id} client={client} prefillTarget={prefillTarget} onSent={onSent} />);
-  return { onSent, seen };
+  render(
+    <FleetView
+      planetId={homeworld.id}
+      client={client}
+      prefillTarget={prefillTarget}
+      onSent={onSent}
+      reloadVault={reloadVault}
+    />,
+  );
+  return { onSent, seen, reloadVault };
 }
 
 async function fillValidForm() {
@@ -53,7 +63,15 @@ async function fillValidForm() {
 
 describe("FleetView", () => {
   it("renders nothing without a selected planet", () => {
-    render(<FleetView planetId={null} client={createApi(fakeFetch({}))} prefillTarget={null} onSent={vi.fn()} />);
+    render(
+      <FleetView
+        planetId={null}
+        client={createApi(fakeFetch({}))}
+        prefillTarget={null}
+        onSent={vi.fn()}
+        reloadVault={vi.fn()}
+      />,
+    );
 
     expect(screen.queryByRole("region", { name: "Send a fleet" })).toBeNull();
   });
@@ -120,7 +138,7 @@ describe("FleetView", () => {
 
     await fillValidForm();
 
-    expect(screen.getByText(/Flight time: 4972s/)).toBeTruthy();
+    expect(screen.getByText(/Flight time: 1h 22m 52s/)).toBeTruthy();
     expect(screen.getByText(/Fuel: 4 deuterium/)).toBeTruthy();
     expect(screen.getByText(/Cargo capacity: 5,000/)).toBeTruthy();
     const previewRequest = seen.find((r) => new URL(r.url).pathname === `/planets/${homeworld.id}/fleets/preview`);
@@ -267,6 +285,30 @@ describe("FleetView", () => {
     expect(await screen.findByText(/Returns in/)).toBeTruthy();
   });
 
+  it("reads the fleets and the shipyard again when a returning fleet's countdown reaches 0", async () => {
+    const seen: Request[] = [];
+    const withReturning = { ...overview, fleets: [returningFleet], incoming: [] };
+    renderView(
+      {
+        [shipsRoute]: [{ status: 200, body: shipyard }, { status: 200, body: shipyardAfterSend }],
+        [fleetsRoute]: [{ status: 200, body: withReturning }, { status: 200, body: emptyOverview }],
+      },
+      vi.fn(),
+      null,
+      seen,
+    );
+    await screen.findByText(/Returns in/);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(9944 * 1000);
+    });
+
+    await waitFor(() => expect(seen.filter((r) => new URL(r.url).pathname === "/fleets")).toHaveLength(2));
+    await waitFor(() =>
+      expect(seen.filter((r) => new URL(r.url).pathname === `/planets/${homeworld.id}/ships`)).toHaveLength(2),
+    );
+  });
+
   it("lists an incoming fleet with the sender's username, the start, the target, and a countdown", async () => {
     renderView({ [shipsRoute]: { status: 200, body: shipyard }, [fleetsRoute]: { status: 200, body: overview } });
 
@@ -274,6 +316,41 @@ describe("FleetView", () => {
     expect(within(region).getByText("grace")).toBeTruthy();
     expect(within(region).getByText("From [1:23:7] to [1:23:4]")).toBeTruthy();
     expect(await within(region).findByText(/Arrives in/)).toBeTruthy();
+  });
+
+  it("gives the incoming list a heading", async () => {
+    renderView({ [shipsRoute]: { status: 200, body: shipyard }, [fleetsRoute]: { status: 200, body: emptyOverview } });
+
+    expect(await screen.findByRole("heading", { name: "Incoming fleets" })).toBeTruthy();
+  });
+
+  it("shows 'No fleets in flight' when the player has no fleets", async () => {
+    renderView({ [shipsRoute]: { status: 200, body: shipyard }, [fleetsRoute]: { status: 200, body: emptyOverview } });
+
+    const region = await screen.findByRole("region", { name: "Fleets" });
+    expect(within(region).getByText("No fleets in flight")).toBeTruthy();
+  });
+
+  it("shows 'No incoming fleets' when there are none", async () => {
+    renderView({ [shipsRoute]: { status: 200, body: shipyard }, [fleetsRoute]: { status: 200, body: emptyOverview } });
+
+    const region = await screen.findByRole("region", { name: "Incoming fleets" });
+    expect(within(region).getByText("No incoming fleets")).toBeTruthy();
+  });
+
+  it("reads the vault again when an incoming fleet's countdown reaches 0", async () => {
+    const incomingOnly = { ...overview, fleets: [], incoming: [incomingFleet] };
+    const { reloadVault } = renderView({
+      [shipsRoute]: { status: 200, body: shipyard },
+      [fleetsRoute]: [{ status: 200, body: incomingOnly }, { status: 200, body: emptyOverview }],
+    });
+    await screen.findByText(/Arrives in/);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+    });
+
+    await waitFor(() => expect(reloadVault).toHaveBeenCalled());
   });
 
   it("prefills the target coordinates", async () => {
