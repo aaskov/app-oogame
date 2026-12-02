@@ -15,7 +15,14 @@ from app.modules.planets._internal.models import (
     BuildingKind,
     BuildingUpgrade,
     Construction,
+    Coordinates,
+    DueFleet,
     Energy,
+    Fleet,
+    FleetOverview,
+    FleetPreview,
+    FleetSendResult,
+    FleetShips,
     GalaxyPlanet,
     GalaxyPosition,
     GalaxySystem,
@@ -100,6 +107,11 @@ _TECH_REQUIREMENTS: dict[TechKind, tuple[TechKind, int]] = {
     "plasma_technology": ("energy_technology", 1),
 }
 
+# The speed, the cargo capacity, and the base fuel of one ship (docs/adr/0119).
+_SHIP_SPEED: dict[ShipKind, int] = {"small_cargo": 5000, "light_fighter": 12500}
+_SHIP_CARGO_CAPACITY: dict[ShipKind, int] = {"small_cargo": 5000, "light_fighter": 50}
+_SHIP_FUEL_BASE: dict[ShipKind, int] = {"small_cargo": 10, "light_fighter": 20}
+
 
 class InsufficientResourcesError(Exception):
     """The vault does not have enough to pay an upgrade's cost (docs/adr/0111)."""
@@ -131,6 +143,26 @@ class TechnologyNotAvailableError(Exception):
 
 class NoFreePositionError(Exception):
     """No position from 4 to 12 is free anywhere in the universe (docs/adr/0118)."""
+
+
+class NoPlanetAtTargetError(Exception):
+    """No planet is at the target coordinates (docs/adr/0119)."""
+
+
+class TargetIsStartPlanetError(Exception):
+    """The target is the start planet (docs/adr/0119)."""
+
+
+class MaxFleetsReachedError(Exception):
+    """The player already has the maximum of fleets (docs/adr/0119)."""
+
+
+class NotEnoughShipsError(Exception):
+    """The planet has too few complete ships of a kind (docs/adr/0119)."""
+
+
+class CargoExceedsCapacityError(Exception):
+    """The cargo is larger than the cargo capacity of the fleet (docs/adr/0119)."""
 
 
 def _clamp(amount: int) -> int:
@@ -249,6 +281,47 @@ def _vault_capacity(levels: dict[str, int]) -> Resources:
     )
 
 
+def _to_ship_kind(kind: str) -> ShipKind:
+    # The check constraint known_kind of fleet_ships allows only these two values.
+    return "small_cargo" if kind == "small_cargo" else "light_fighter"
+
+
+def _fleet_counts(ships: FleetShips) -> dict[ShipKind, int]:
+    return {"small_cargo": ships.small_cargo, "light_fighter": ships.light_fighter}
+
+
+def _fleet_distance(start: Coordinates, target: Coordinates) -> int:
+    """The distance from the start to the target (docs/adr/0119)."""
+    if start.galaxy != target.galaxy:
+        return 20000 * abs(start.galaxy - target.galaxy)
+    if start.system != target.system:
+        return 2700 + 95 * abs(start.system - target.system)
+    return 1000 + 5 * abs(start.position - target.position)
+
+
+def _fleet_speed(ships: FleetShips) -> int:
+    """The slowest ship sets the speed of the fleet (docs/adr/0119)."""
+    counts = _fleet_counts(ships)
+    return min(_SHIP_SPEED[kind] for kind, count in counts.items() if count > 0)
+
+
+def _fleet_flight_seconds(distance: int, speed: int, game_speed: float) -> int:
+    """One way, rounded down, at least 1 (docs/adr/0119)."""
+    return max(1, math.floor((10 + 3500 * math.sqrt(10 * distance / speed)) / game_speed))
+
+
+def _fleet_cargo_capacity(ships: FleetShips) -> int:
+    counts = _fleet_counts(ships)
+    return sum(_SHIP_CARGO_CAPACITY[kind] * count for kind, count in counts.items())
+
+
+def _fleet_fuel(ships: FleetShips, distance: int) -> int:
+    """The deuterium for the outbound and the return flight (docs/adr/0119)."""
+    counts = _fleet_counts(ships)
+    total = sum(_SHIP_FUEL_BASE[kind] * count for kind, count in counts.items())
+    return 2 * (1 + math.floor(total * distance / 8750))
+
+
 def _calculate_amount(stored: int, production_per_hour: int, hours: float, capacity: int) -> int:
     """Calculate the amount of a resource, capped at capacity (docs/adr/0113)."""
     if stored >= capacity:
@@ -324,6 +397,7 @@ class PlanetService:
 
     def read_vault(self, planet_id: UUID, user_id: UUID) -> Vault | None:
         self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
         self._complete_due(planet_id, user_id)
         row = self._repository.get_vault(planet_id, user_id)
         if row is None:
@@ -336,6 +410,7 @@ class PlanetService:
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
         self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
         self._complete_due(planet_id, user_id)
         levels = self._repository.get_building_levels(planet_id)
         construction = self._repository.get_construction(planet_id)
@@ -352,6 +427,7 @@ class PlanetService:
         Returns the building with the old level and the vault after the cost.
         """
         self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
         vault_row = self._repository.lock_vault(planet_id, user_id)
         if vault_row is None:
             return None
@@ -395,6 +471,7 @@ class PlanetService:
     def read_shipyard(self, planet_id: UUID, user_id: UUID) -> Shipyard | None:
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
+        self._complete_due_fleets(user_id)
         self._complete_due(planet_id, user_id)
         self._complete_due_ships(planet_id, user_id)
         return self._shipyard(planet_id)
@@ -409,6 +486,7 @@ class PlanetService:
         vault after the cost.
         """
         self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
         vault_row = self._repository.lock_vault(planet_id, user_id)
         if vault_row is None:
             return None
@@ -625,6 +703,7 @@ class PlanetService:
 
     def read_research(self, user_id: UUID) -> Research:
         self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
         tech_levels = self._repository.get_technology_levels(user_id)
         running = self._repository.get_research(user_id)
         return self._research(tech_levels, running)
@@ -640,6 +719,7 @@ class PlanetService:
         """
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
+        self._complete_due_fleets(user_id)
 
         # Lock the vaults of every planet of the player, in the order of the
         # planet ID, so a research that completes changes every planet's
@@ -785,3 +865,274 @@ class PlanetService:
             else None
         )
         return Research(technologies=technologies, running=running_model)
+
+    def preview_fleet(
+        self, planet_id: UUID, user_id: UUID, target: Coordinates, ships: FleetShips
+    ) -> FleetPreview | None:
+        """The distance, the flight time, the fuel, and the cargo capacity of a
+        fleet (docs/adr/0119). Changes nothing, and does not check the target
+        or the ships of the planet."""
+        if not self._repository.planet_owned_by(planet_id, user_id):
+            return None
+        start = self._repository.get_planet_by_id(planet_id)
+        assert start is not None
+        distance = _fleet_distance(start.coordinates, target)
+        speed = _fleet_speed(ships)
+        return FleetPreview(
+            distance=distance,
+            flight_seconds=_fleet_flight_seconds(distance, speed, self._settings.game_speed),
+            fuel=_fleet_fuel(ships, distance),
+            cargo_capacity=_fleet_cargo_capacity(ships),
+        )
+
+    def send_fleet(
+        self,
+        planet_id: UUID,
+        user_id: UUID,
+        target: Coordinates,
+        ships: FleetShips,
+        cargo: Resources,
+    ) -> FleetSendResult | None:
+        """Send a fleet: the eight steps of docs/adr/0119, in one transaction.
+
+        Raises NoPlanetAtTargetError, TargetIsStartPlanetError,
+        MaxFleetsReachedError, NotEnoughShipsError, CargoExceedsCapacityError,
+        or InsufficientResourcesError. Each of them rolls back, so nothing
+        changes. Returns the new fleet, and the vault of the start planet
+        after the cargo and the fuel.
+        """
+        self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
+        vault_row = self._repository.lock_vault(planet_id, user_id)
+        if vault_row is None:
+            return None
+        tech_levels = self._repository.get_technology_levels(user_id)
+        vault_row, _ = self._complete_due_locked(planet_id, vault_row, tech_levels)
+        self._complete_due_ships_locked(planet_id)
+
+        start_planet = self._repository.get_planet_by_id(planet_id)
+        assert start_planet is not None
+
+        target_planet = self._repository.find_planet_at(
+            target.galaxy, target.system, target.position
+        )
+        if target_planet is None:
+            self._repository.rollback()
+            raise NoPlanetAtTargetError("No planet is at the target coordinates")
+        if target_planet.id == planet_id:
+            self._repository.rollback()
+            raise TargetIsStartPlanetError("The target is the start planet")
+        if self._repository.count_active_fleets(user_id) >= self._settings.max_fleets:
+            self._repository.rollback()
+            raise MaxFleetsReachedError("The player already has the maximum of fleets")
+
+        counts = _fleet_counts(ships)
+        ship_counts = self._repository.get_ship_counts(planet_id)
+        if any(count > ship_counts.get(kind, 0) for kind, count in counts.items()):
+            self._repository.rollback()
+            raise NotEnoughShipsError("The planet has too few ships")
+
+        capacity = _fleet_cargo_capacity(ships)
+        if cargo.metal + cargo.crystal + cargo.deuterium > capacity:
+            self._repository.rollback()
+            raise CargoExceedsCapacityError("The cargo is larger than the cargo capacity")
+
+        levels = self._repository.get_building_levels(planet_id)
+        vault = self._vault_from_row(vault_row, levels, tech_levels, self._now)
+        distance = _fleet_distance(start_planet.coordinates, target)
+        speed = _fleet_speed(ships)
+        flight_seconds = _fleet_flight_seconds(distance, speed, self._settings.game_speed)
+        fuel = _fleet_fuel(ships, distance)
+        needed_deuterium = cargo.deuterium + fuel
+        if (
+            vault.metal < cargo.metal
+            or vault.crystal < cargo.crystal
+            or vault.deuterium < needed_deuterium
+        ):
+            self._repository.rollback()
+            raise InsufficientResourcesError("Not enough resources for the cargo and the fuel")
+
+        metal = vault.metal - cargo.metal
+        crystal = vault.crystal - cargo.crystal
+        deuterium = vault.deuterium - needed_deuterium
+        # Never store a time before the stored time (docs/adr/0111).
+        stored_at = max(self._now, vault_row.updated_at)
+        self._repository.update_vault_amounts(planet_id, metal, crystal, deuterium, stored_at)
+        for kind, count in counts.items():
+            if count > 0:
+                self._repository.subtract_ships(planet_id, kind, count)
+
+        arrives_at = self._now + timedelta(seconds=flight_seconds)
+        returns_at = arrives_at + timedelta(seconds=flight_seconds)
+        fleet_id = self._repository.add_fleet(
+            user_id=user_id,
+            start_planet_id=planet_id,
+            target_planet_id=target_planet.id,
+            cargo=cargo,
+            ships=counts,
+            departs_at=self._now,
+            arrives_at=arrives_at,
+            returns_at=returns_at,
+        )
+        self._repository.commit()
+
+        new_vault = replace(vault, metal=metal, crystal=crystal, deuterium=deuterium)
+        fleet = Fleet(
+            id=fleet_id,
+            mission="transport",
+            start=start_planet.coordinates,
+            target=target,
+            target_name=target_planet.name,
+            ships=ships,
+            cargo=cargo,
+            phase="outbound",
+            departs_at=self._now,
+            arrives_at=arrives_at,
+            returns_at=returns_at,
+        )
+        return FleetSendResult(fleet=fleet, vault=new_vault)
+
+    def list_fleets(self, user_id: UUID) -> FleetOverview:
+        self._complete_due_research(user_id)
+        self._complete_due_fleets(user_id)
+        fleets = self._repository.list_fleets_for_user(user_id)
+        fleets.sort(
+            key=lambda fleet: fleet.arrives_at if fleet.phase == "outbound" else fleet.returns_at
+        )
+        incoming = self._repository.list_incoming_fleets_for_user(user_id)
+        incoming.sort(key=lambda fleet: fleet.arrives_at)
+        return FleetOverview(fleets=fleets, incoming=incoming, max_fleets=self._settings.max_fleets)
+
+    def _complete_due_fleets(self, user_id: UUID) -> None:
+        """Complete the fleet events that are due, before a read or a start
+        (docs/adr/0119).
+
+        Finds the players whose vaults change: the player, and the owner of
+        the target of each due arrival the player sent. Locks the vaults of
+        every planet of these players, in the order of the planet ID, so two
+        players that send fleets to each other at the same time cannot
+        deadlock. Only takes the locks if an event is due.
+        """
+        due_sent = self._repository.get_due_outbound_arrivals(user_id, self._now)
+        due_incoming = self._repository.get_due_incoming_arrivals(user_id, self._now)
+        due_returns = self._repository.get_due_returns(user_id, self._now)
+        if not due_sent and not due_incoming and not due_returns:
+            return
+
+        target_owners = {
+            owner
+            for fleet in due_sent
+            if (owner := self._repository.get_planet_owner(fleet.target_planet_id)) is not None
+        }
+        players = {user_id} | target_owners
+        planet_ids = sorted(
+            {pid for player in players for pid in self._repository.list_planet_ids_for_user(player)}
+        )
+        vault_rows: dict[UUID, StoredVault] = {}
+        for planet_id in planet_ids:
+            row = self._repository.lock_vault_by_planet_id(planet_id)
+            if row is not None:
+                vault_rows[planet_id] = row
+
+        self._complete_due_fleets_locked(user_id, vault_rows)
+        self._repository.commit()
+
+    def _complete_due_fleets_locked(
+        self, user_id: UUID, vault_rows: dict[UUID, StoredVault]
+    ) -> None:
+        """Complete the fleet events that are due, with the vault locks held.
+        The caller commits.
+
+        Reads the fleets again, now that the locks are held, so a fleet that
+        another request already completed while this one waited is not
+        completed twice. Completes the events in the order of their time: an
+        arrival stores the target vault up to its time and adds the cargo; a
+        return adds the ships to the start planet and deletes the fleet.
+        """
+        due_sent = self._repository.get_due_outbound_arrivals(user_id, self._now)
+        due_incoming = self._repository.get_due_incoming_arrivals(user_id, self._now)
+        due_returns = self._repository.get_due_returns(user_id, self._now)
+
+        arrivals = list({fleet.id: fleet for fleet in (*due_sent, *due_incoming)}.values())
+        events: list[tuple[datetime, bool, DueFleet]] = [
+            (fleet.arrives_at, True, fleet) for fleet in arrivals
+        ] + [(fleet.returns_at, False, fleet) for fleet in due_returns]
+        events.sort(key=lambda event: event[0])
+
+        for _, is_arrival, fleet in events:
+            if is_arrival:
+                vault_row = vault_rows.get(fleet.target_planet_id)
+                if vault_row is not None:
+                    vault_rows[fleet.target_planet_id] = self._complete_fleet_arrival(
+                        fleet, vault_row
+                    )
+            else:
+                self._complete_fleet_return(fleet)
+
+    def _complete_fleet_arrival(self, fleet: DueFleet, vault_row: StoredVault) -> StoredVault:
+        """Store the target vault up to the arrival, add the cargo, and set
+        delivered (docs/adr/0119). The cargo can go above the capacity; then
+        the amount does not grow (docs/adr/0113)."""
+        target_planet_id = fleet.target_planet_id
+        vault_row = self._complete_building_upgrade_before(
+            target_planet_id, vault_row, fleet.arrives_at
+        )
+        levels = self._repository.get_building_levels(target_planet_id)
+        owner_id = self._repository.get_planet_owner(target_planet_id)
+        tech_levels = (
+            self._repository.get_technology_levels(owner_id) if owner_id is not None else {}
+        )
+        stored_at = max(fleet.arrives_at, vault_row.updated_at)
+        vault = self._vault_from_row(vault_row, levels, tech_levels, stored_at)
+        metal = _clamp(vault.metal + fleet.metal)
+        crystal = _clamp(vault.crystal + fleet.crystal)
+        deuterium = _clamp(vault.deuterium + fleet.deuterium)
+        self._repository.update_vault_amounts(
+            target_planet_id, metal, crystal, deuterium, stored_at
+        )
+        self._repository.mark_fleet_delivered(fleet.id)
+        return StoredVault(
+            planet_id=target_planet_id,
+            metal=metal,
+            crystal=crystal,
+            deuterium=deuterium,
+            updated_at=stored_at,
+        )
+
+    def _complete_fleet_return(self, fleet: DueFleet) -> None:
+        """Add the ships to the start planet, and delete the fleet (docs/adr/0119)."""
+        ships = self._repository.get_fleet_ship_counts(fleet.id)
+        for kind, count in ships.items():
+            self._repository.add_ships(fleet.start_planet_id, _to_ship_kind(kind), count)
+        self._repository.delete_fleet(fleet.id)
+
+    def _complete_building_upgrade_before(
+        self, planet_id: UUID, vault_row: StoredVault, cutoff: datetime
+    ) -> StoredVault:
+        """Complete a building upgrade of the planet if it finishes at or
+        before the cutoff, so a fleet arrival stores the vault with the
+        building levels that apply at that time (docs/adr/0114, 0119)."""
+        construction = self._repository.get_construction(planet_id)
+        if construction is None or construction.finishes_at > cutoff:
+            return vault_row
+        levels = self._repository.get_building_levels(planet_id)
+        owner_id = self._repository.get_planet_owner(planet_id)
+        tech_levels = (
+            self._repository.get_technology_levels(owner_id) if owner_id is not None else {}
+        )
+        stored_at = max(construction.finishes_at, vault_row.updated_at)
+        vault = self._vault_from_row(vault_row, levels, tech_levels, stored_at)
+        self._repository.update_vault_amounts(
+            planet_id, vault.metal, vault.crystal, vault.deuterium, stored_at
+        )
+        self._repository.set_building_level(
+            planet_id, construction.kind, levels.get(construction.kind, 0) + 1
+        )
+        self._repository.delete_construction(planet_id)
+        return StoredVault(
+            planet_id=planet_id,
+            metal=vault.metal,
+            crystal=vault.crystal,
+            deuterium=vault.deuterium,
+            updated_at=stored_at,
+        )

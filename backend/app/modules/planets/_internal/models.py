@@ -191,6 +191,75 @@ class ResearchStart:
     vault: Vault
 
 
+FleetPhase = Literal["outbound", "returning"]
+
+
+@dataclass(frozen=True)
+class FleetShips:
+    small_cargo: int
+    light_fighter: int
+
+
+@dataclass(frozen=True)
+class Fleet:
+    id: UUID
+    mission: str
+    start: Coordinates
+    target: Coordinates
+    target_name: str
+    ships: FleetShips
+    cargo: Resources
+    phase: FleetPhase
+    departs_at: datetime
+    arrives_at: datetime
+    returns_at: datetime
+
+
+@dataclass(frozen=True)
+class IncomingFleet:
+    id: UUID
+    mission: str
+    username: str
+    start: Coordinates
+    target: Coordinates
+    arrives_at: datetime
+
+
+@dataclass(frozen=True)
+class FleetOverview:
+    fleets: list[Fleet]
+    incoming: list[IncomingFleet]
+    max_fleets: int
+
+
+@dataclass(frozen=True)
+class FleetSendResult:
+    fleet: Fleet
+    vault: Vault
+
+
+@dataclass(frozen=True)
+class FleetPreview:
+    distance: int
+    flight_seconds: int
+    fuel: int
+    cargo_capacity: int
+
+
+@dataclass(frozen=True)
+class DueFleet:
+    """One fleet with a due arrival or return, as stored (docs/adr/0119)."""
+
+    id: UUID
+    start_planet_id: UUID
+    target_planet_id: UUID
+    metal: int
+    crystal: int
+    deuterium: int
+    arrives_at: datetime
+    returns_at: datetime
+
+
 @dataclass(frozen=True)
 class GalaxyPlanet:
     name: str
