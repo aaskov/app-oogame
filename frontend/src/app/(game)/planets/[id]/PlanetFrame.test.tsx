@@ -46,4 +46,11 @@ describe("PlanetFrame", () => {
 
     expect(screen.getByRole("link", { name: "Research" }).getAttribute("aria-current")).toBe("page");
   });
+
+  it("marks Fleet as the open tab on the fleet route", async () => {
+    usePathname.mockReturnValue(`/planets/${homeworld.id}/fleet`);
+    renderLayout({ [`GET /planets/${homeworld.id}/vault`]: { status: 200, body: vault } });
+
+    expect(screen.getByRole("link", { name: "Fleet" }).getAttribute("aria-current")).toBe("page");
+  });
 });

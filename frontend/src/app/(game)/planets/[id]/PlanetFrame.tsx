@@ -20,9 +20,11 @@ export function PlanetFrame({
   const vaultState = useVault(id, client);
   const active = pathname.endsWith("/research")
     ? "research"
-    : pathname.endsWith("/shipyard")
-      ? "shipyard"
-      : "buildings";
+    : pathname.endsWith("/fleet")
+      ? "fleet"
+      : pathname.endsWith("/shipyard")
+        ? "shipyard"
+        : "buildings";
 
   return (
     <VaultContext.Provider value={vaultState}>

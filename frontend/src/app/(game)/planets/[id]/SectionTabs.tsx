@@ -7,7 +7,7 @@ export function SectionTabs({
   active,
 }: {
   planetId: string;
-  active: "buildings" | "shipyard" | "research";
+  active: "buildings" | "shipyard" | "fleet" | "research";
 }) {
   return (
     <Tabs
@@ -21,6 +21,11 @@ export function SectionTabs({
           label: "Shipyard",
           href: `/planets/${planetId}/shipyard`,
           isActive: active === "shipyard",
+        },
+        {
+          label: "Fleet",
+          href: `/planets/${planetId}/fleet`,
+          isActive: active === "fleet",
         },
         {
           label: "Research",
