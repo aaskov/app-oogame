@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
 MAX_AMOUNT = 9007199254740991  # 2^53 - 1, the largest integer JavaScript holds exactly.
@@ -24,6 +24,7 @@ BuildingKind = Literal[
 ]
 ShipKind = Literal["small_cargo", "light_fighter"]
 TechKind = Literal["energy_technology", "plasma_technology"]
+MissionKind = Literal["transport"]
 
 
 class CoordinatesOut(BaseModel):
@@ -181,6 +182,76 @@ class GalaxySystemOut(BaseModel):
     galaxies: int = Field(ge=1)
     systems_per_galaxy: int = Field(ge=1)
     positions: list[GalaxyPositionOut]
+
+
+class FleetShipsOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    small_cargo: int = Field(ge=0)
+    light_fighter: int = Field(ge=0)
+
+
+class FleetRequest(BaseModel):
+    target: CoordinatesOut
+    ships: FleetShipsOut
+    cargo: ResourcesOut
+
+    @model_validator(mode="after")
+    def _check_has_ships(self) -> "FleetRequest":
+        if self.ships.small_cargo + self.ships.light_fighter < 1:
+            raise ValueError("A fleet needs at least one ship")
+        return self
+
+
+class FleetPreviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    distance: int = Field(ge=1)
+    flight_seconds: int = Field(ge=1)
+    fuel: int = Field(ge=2)
+    cargo_capacity: int = Field(ge=0)
+
+
+class FleetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mission: MissionKind
+    start: CoordinatesOut
+    target: CoordinatesOut
+    target_name: str = Field(max_length=40)
+    ships: FleetShipsOut
+    cargo: ResourcesOut
+    phase: Literal["outbound", "returning"]
+    departs_at: datetime
+    arrives_at: datetime
+    returns_at: datetime
+
+
+class IncomingFleetOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mission: MissionKind
+    username: Username
+    start: CoordinatesOut
+    target: CoordinatesOut
+    arrives_at: datetime
+
+
+class FleetOverviewOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    fleets: list[FleetOut]
+    incoming: list[IncomingFleetOut]
+    max_fleets: int = Field(ge=1)
+
+
+class FleetSentOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    fleet: FleetOut
+    vault: VaultOut
 
 
 class ErrorOut(BaseModel):
