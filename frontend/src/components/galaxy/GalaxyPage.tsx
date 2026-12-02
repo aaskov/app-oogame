@@ -27,9 +27,9 @@ export function GalaxyPage({ client }: { client?: typeof api }) {
   const galaxy = parseCoordinate(galaxyParam);
   const system = parseCoordinate(systemParam);
   const { system: data, loading, error, retry } = useGalaxy(galaxy, system, client);
+  const homePlanet = planets[0];
 
   if (galaxy === null || system === null || error === 404) {
-    const homePlanet = planets[0];
     const homeHref = homePlanet
       ? `/galaxy/${homePlanet.coordinates.galaxy}/${homePlanet.coordinates.system}`
       : "/homeworld";
@@ -101,6 +101,11 @@ export function GalaxyPage({ client }: { client?: typeof api }) {
           {data.positions.map((position) => {
             const planet = position.planet;
             const isOwn = !!planet && !!user && planet.username === user.username;
+            const isHomePlanet =
+              !!homePlanet &&
+              homePlanet.coordinates.galaxy === galaxy &&
+              homePlanet.coordinates.system === system &&
+              homePlanet.coordinates.position === position.position;
             return (
               <li
                 key={position.position}
@@ -116,6 +121,14 @@ export function GalaxyPage({ client }: { client?: typeof api }) {
                   </span>
                 ) : (
                   <span className="text-base text-muted">Free</span>
+                )}
+                {planet && !isHomePlanet && homePlanet && (
+                  <Link
+                    href={`/planets/${homePlanet.id}/fleet?galaxy=${galaxy}&system=${system}&position=${position.position}`}
+                    className="flex min-h-11 min-w-11 items-center justify-center rounded border border-accent px-3 text-sm font-medium"
+                  >
+                    Send fleet
+                  </Link>
                 )}
               </li>
             );

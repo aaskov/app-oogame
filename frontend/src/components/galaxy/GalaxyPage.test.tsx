@@ -80,6 +80,40 @@ describe("GalaxyPage", () => {
     expect(other?.textContent).not.toContain("your planet");
   });
 
+  it("shows a Send fleet link at an occupied position that is not the home planet", async () => {
+    renderPage({
+      "GET /galaxy/1/23": { status: 200, body: galaxySystem },
+      "GET /planets": { status: 200, body: [homePlanet] },
+    });
+
+    const items = await screen.findAllByRole("listitem");
+    const outpost = items.find((item) => item.textContent?.includes("Outpost"))!;
+    const link = within(outpost).getByRole("link", { name: "Send fleet" });
+    expect(link.getAttribute("href")).toBe(`/planets/${homePlanet.id}/fleet?galaxy=1&system=23&position=7`);
+  });
+
+  it("shows no Send fleet link on the home planet's own position", async () => {
+    renderPage({
+      "GET /galaxy/1/23": { status: 200, body: galaxySystem },
+      "GET /planets": { status: 200, body: [homePlanet] },
+    });
+
+    const items = await screen.findAllByRole("listitem");
+    const home = items.find((item) => item.textContent?.includes("Homeworld"))!;
+    expect(within(home).queryByRole("link", { name: "Send fleet" })).toBeNull();
+  });
+
+  it("shows no Send fleet link on a free position", async () => {
+    renderPage({
+      "GET /galaxy/1/23": { status: 200, body: galaxySystem },
+      "GET /planets": { status: 200, body: [homePlanet] },
+    });
+
+    const items = await screen.findAllByRole("listitem");
+    const free = items.find((item) => item.textContent === "[1:23:1]Free")!;
+    expect(within(free).queryByRole("link", { name: "Send fleet" })).toBeNull();
+  });
+
   it("disables the previous button at system 1", async () => {
     useParams.mockReturnValue({ galaxy: "1", system: "1" });
     renderPage({ "GET /galaxy/1/1": { status: 200, body: { ...galaxySystem, system: 1 } } });
