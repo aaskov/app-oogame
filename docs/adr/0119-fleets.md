@@ -87,7 +87,8 @@ planet to another planet with a mission.
 ## Consequences
 
 - `list_fleets`, `send_fleet`, and `preview_fleet` are new and `x-planned`.
-  The other operations keep their schemas. The cleanup removes the flags.
+  The other operations keep their schemas. The cleanup removes the flags
+  (done after #93 and #94).
 - The values of `read_vault` and `read_shipyard` now depend on the fleets.
   The backend issue covers this.
 - Fleets are in the planets module, because they change the vaults and the

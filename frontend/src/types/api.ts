@@ -586,7 +586,10 @@ export interface components {
             research: components["schemas"]["Research"];
             vault: components["schemas"]["Vault"];
         };
-        /** @enum {string} */
+        /**
+         * @description Only transport today (docs/adr/0119). A new mission makes this an enum.
+         * @constant
+         */
         Mission: "transport";
         /** @description The number of ships of each kind. At least one ship in all. */
         FleetShips: {
