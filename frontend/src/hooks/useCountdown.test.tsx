@@ -1,7 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { useCountdown } from "@/hooks/useCountdown";
+import { formatDuration, useCountdown } from "@/hooks/useCountdown";
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -72,5 +72,29 @@ describe("useCountdown", () => {
     rerender({ finishesAt: "2026-10-19T00:02:00Z" });
 
     await waitFor(() => expect(result.current).toBe("2:00"));
+  });
+
+  it("uses the given format function instead of minutes:seconds", async () => {
+    const { result } = renderHook(() => useCountdown("2026-10-19T01:22:52Z", vi.fn(), formatDuration));
+
+    await waitFor(() => expect(result.current).toBe("1h 22m 52s"));
+  });
+});
+
+describe("formatDuration", () => {
+  it("shows only seconds under a minute", () => {
+    expect(formatDuration(52)).toBe("52s");
+  });
+
+  it("shows minutes and seconds under an hour", () => {
+    expect(formatDuration(142)).toBe("2m 22s");
+  });
+
+  it("shows hours, minutes, and seconds, for example 4972s as 1h 22m 52s", () => {
+    expect(formatDuration(4972)).toBe("1h 22m 52s");
+  });
+
+  it("shows 0s for no time left", () => {
+    expect(formatDuration(0)).toBe("0s");
   });
 });
