@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: app-oogame
-  version: 0.12.0
+  version: 0.12.1
   description: |
     The contract between the backend and the frontend. Architect-owned.
     x-planned: true marks an operation that is not built yet. check:contracts
@@ -406,7 +406,6 @@ paths:
   /fleets:
     get:
       operationId: list_fleets
-      x-planned: true
       summary: Show the fleets of the logged-in user, and the fleets that fly to the planets of the user.
       description: |
         The server first completes the fleet events that are due
@@ -432,7 +431,6 @@ paths:
       - $ref: "#/components/parameters/PlanetId"
     post:
       operationId: send_fleet
-      x-planned: true
       summary: Send a fleet with cargo from one planet of the logged-in user to a planet at the target coordinates.
       description: |
         The server first completes the events that are due and adds the
@@ -509,7 +507,6 @@ paths:
           default: 0
     get:
       operationId: preview_fleet
-      x-planned: true
       summary: Show the distance, the flight time, the fuel, and the cargo capacity of a fleet before it is sent.
       description: |
         The formulas of docs/adr/0119. Nothing changes. The server does not
@@ -936,8 +933,9 @@ components:
           $ref: "#/components/schemas/Vault"
 
     Mission:
+      description: Only transport today (docs/adr/0119). A new mission makes this an enum.
       type: string
-      enum: [transport]
+      const: transport
 
     FleetShips:
       description: The number of ships of each kind. At least one ship in all.
