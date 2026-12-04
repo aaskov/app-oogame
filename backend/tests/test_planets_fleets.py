@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 from app.modules.auth.public_api import get_current_user_id
 from app.shared.orm.fleets import FleetRow
 from app.shared.orm.planets import PlanetRow
+from app.shared.orm.research import ResearchRow, TechnologyRow
 from app.shared.orm.ships import ShipRow
 from app.shared.orm.users import UserRow
 from app.shared.orm.vaults import VaultRow
@@ -545,3 +546,90 @@ def test_only_the_sender_completes_the_return(session: Session) -> None:
     set_clock(app, BASE_TIME + timedelta(seconds=2 * 4972))
     client.get(f"/planets/{planet_id}/vault")
     assert ship_count(session, planet_id, "small_cargo") == 5
+
+
+# --- Completion on read: research and fleets in one ordered pass (issue #96) --
+
+
+def technology_level(session: Session, user_id: UUID, kind: str) -> int:
+    session.expire_all()
+    row = session.get(TechnologyRow, (user_id, kind))
+    return row.level if row else 0
+
+
+def research_is_running(session: Session, user_id: UUID) -> bool:
+    session.expire_all()
+    return session.get(ResearchRow, user_id) is not None
+
+
+def set_due_research(
+    session: Session, user_id: UUID, planet_id: UUID, kind: str, finishes_at: datetime
+) -> None:
+    session.add(
+        ResearchRow(user_id=user_id, kind=kind, planet_id=planet_id, finishes_at=finishes_at)
+    )
+    session.commit()
+
+
+def test_a_read_of_the_sender_completes_the_target_owners_research_before_the_arrival(
+    session: Session,
+) -> None:
+    """The example of issue #96: Bob finishes energy technology at 10:00, and
+    Ada's cargo arrives on Bob's planet at 11:00. Ada reads first. Bob's
+    vault must use the new energy technology level for the hour from 10:00
+    to 11:00, and Bob's research must be completed (not left due) by Ada's
+    read, because the research of a target owner is never completed before
+    an arrival otherwise.
+    """
+    app, client, planet_id = start(session)
+    target_id, bob_id = other_planet_at(session, 1, 5, 6)
+    # Solar plant 1 makes 22 energy at E=0 and 24 at E=1. Metal mine 2 uses
+    # 24: factor 22/24 before the research, 1 after it (docs/adr/0117).
+    set_building_level(session, target_id, "solar_plant", 1)
+    set_building_level(session, target_id, "metal_mine", 2)
+    arrives_at = BASE_TIME + timedelta(seconds=4972)
+    research_finishes_at = arrives_at - timedelta(hours=1)
+    set_due_research(session, bob_id, target_id, "energy_technology", research_finishes_at)
+
+    send(client, planet_id, 1, 5, 6, small_cargo=1, metal=100)
+    set_clock(app, arrives_at)
+    client.get(f"/planets/{planet_id}/vault")
+
+    # floor(30 * 2 * 1.1^2 * 22/24) = 66, so 30 + 66 = 96/hour before the
+    # research, from BASE_TIME for 1372 seconds: floor(96 * 1372 / 3600) = 36.
+    # Then 30 + 72 = 102/hour after it, for the remaining hour: 36 + 102 = 138.
+    # Finally the cargo: 138 + 100 = 238.
+    assert vault_of(session, target_id).metal == 238
+    assert technology_level(session, bob_id, "energy_technology") == 1
+    assert research_is_running(session, bob_id) is False
+
+
+def test_an_arrival_stores_the_cargo_before_a_later_research_of_the_target_owner(
+    session: Session,
+) -> None:
+    """An arrival at 10:00 and a research of the target owner that finishes
+    at 11:00: the cargo is in the vault at 10:00, before the research
+    changes the production. The storage capacity (10000 at level 0) makes
+    the order observable: if the cargo were folded in after the 10:00-11:00
+    production were computed, that hour would still show growth.
+    """
+    _app, client, planet_id = start(session)
+    target_id, bob_id = other_planet_at(session, 1, 5, 6)
+    set_building_level(session, target_id, "solar_plant", 1)
+    set_building_level(session, target_id, "metal_mine", 2)
+    arrives_at = BASE_TIME + timedelta(seconds=4972)
+    research_finishes_at = arrives_at + timedelta(hours=1)
+    set_due_research(session, bob_id, target_id, "energy_technology", research_finishes_at)
+
+    send(client, planet_id, 1, 5, 6, small_cargo=3, metal=9900)
+
+    _app2, client2 = as_user(session, bob_id, research_finishes_at)
+    client2.get(f"/planets/{target_id}/vault")
+
+    # Before the cargo: floor(96 * 4972 / 3600) = 132. The cargo (9900) lands
+    # on top, uncapped: 132 + 9900 = 10032, above the capacity of 10000. The
+    # research then raises the level, but the vault is already at capacity,
+    # so the hour from the arrival to the research adds nothing.
+    assert vault_of(session, target_id).metal == 10032
+    assert technology_level(session, bob_id, "energy_technology") == 1
+    assert research_is_running(session, bob_id) is False

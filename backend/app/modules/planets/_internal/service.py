@@ -1,7 +1,9 @@
 import math
 import random
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
+from functools import partial
 from uuid import UUID
 
 from app.modules.planets._internal.models import (
@@ -396,8 +398,7 @@ class PlanetService:
         return GalaxyPlanet(name=occupant[0], username=occupant[1]) if occupant else None
 
     def read_vault(self, planet_id: UUID, user_id: UUID) -> Vault | None:
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         self._complete_due(planet_id, user_id)
         row = self._repository.get_vault(planet_id, user_id)
         if row is None:
@@ -409,8 +410,7 @@ class PlanetService:
     def list_buildings(self, planet_id: UUID, user_id: UUID) -> list[Building] | None:
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         self._complete_due(planet_id, user_id)
         levels = self._repository.get_building_levels(planet_id)
         construction = self._repository.get_construction(planet_id)
@@ -426,8 +426,7 @@ class PlanetService:
         InsufficientResourcesError if the vault has too little. Both roll back.
         Returns the building with the old level and the vault after the cost.
         """
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         vault_row = self._repository.lock_vault(planet_id, user_id)
         if vault_row is None:
             return None
@@ -471,7 +470,7 @@ class PlanetService:
     def read_shipyard(self, planet_id: UUID, user_id: UUID) -> Shipyard | None:
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         self._complete_due(planet_id, user_id)
         self._complete_due_ships(planet_id, user_id)
         return self._shipyard(planet_id)
@@ -485,8 +484,7 @@ class PlanetService:
         Each of them rolls back. Returns the shipyard with the new order and the
         vault after the cost.
         """
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         vault_row = self._repository.lock_vault(planet_id, user_id)
         if vault_row is None:
             return None
@@ -702,8 +700,7 @@ class PlanetService:
         )
 
     def read_research(self, user_id: UUID) -> Research:
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         tech_levels = self._repository.get_technology_levels(user_id)
         running = self._repository.get_research(user_id)
         return self._research(tech_levels, running)
@@ -719,7 +716,7 @@ class PlanetService:
         """
         if not self._repository.planet_owned_by(planet_id, user_id):
             return None
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
 
         # Lock the vaults of every planet of the player, in the order of the
         # planet ID, so a research that completes changes every planet's
@@ -782,25 +779,6 @@ class PlanetService:
         running = StoredResearch(kind=kind, planet_id=planet_id, finishes_at=finishes_at)
         research = self._research(tech_levels, running)
         return ResearchStart(research=research, vault=new_vault)
-
-    def _complete_due_research(self, user_id: UUID) -> None:
-        """Complete a research that is due, before a read (docs/adr/0117).
-
-        Takes the vault locks of every planet of the player only if a research
-        is due. Another request can complete it while this one waits, so the
-        research row is read again after the locks.
-        """
-        research = self._repository.get_research(user_id)
-        if research is None or research.finishes_at > self._now:
-            return
-        planet_ids = self._repository.list_planet_ids_for_user(user_id)
-        vault_rows: dict[UUID, StoredVault] = {}
-        for planet_id in planet_ids:
-            row = self._repository.lock_vault(planet_id, user_id)
-            if row is not None:
-                vault_rows[planet_id] = row
-        self._complete_due_research_locked(user_id, vault_rows)
-        self._repository.commit()
 
     def _complete_due_research_locked(
         self, user_id: UUID, vault_rows: dict[UUID, StoredVault]
@@ -901,8 +879,7 @@ class PlanetService:
         changes. Returns the new fleet, and the vault of the start planet
         after the cargo and the fuel.
         """
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         vault_row = self._repository.lock_vault(planet_id, user_id)
         if vault_row is None:
             return None
@@ -993,8 +970,7 @@ class PlanetService:
         return FleetSendResult(fleet=fleet, vault=new_vault)
 
     def list_fleets(self, user_id: UUID) -> FleetOverview:
-        self._complete_due_research(user_id)
-        self._complete_due_fleets(user_id)
+        self._complete_due_events(user_id)
         fleets = self._repository.list_fleets_for_user(user_id)
         fleets.sort(
             key=lambda fleet: fleet.arrives_at if fleet.phase == "outbound" else fleet.returns_at
@@ -1003,9 +979,10 @@ class PlanetService:
         incoming.sort(key=lambda fleet: fleet.arrives_at)
         return FleetOverview(fleets=fleets, incoming=incoming, max_fleets=self._settings.max_fleets)
 
-    def _complete_due_fleets(self, user_id: UUID) -> None:
-        """Complete the fleet events that are due, before a read or a start
-        (docs/adr/0119).
+    def _complete_due_events(self, user_id: UUID) -> None:
+        """Complete the due building upgrades, research, and fleet events of
+        the players whose vaults change, in one ordered pass, before a read or
+        a start (docs/adr/0119 step 4).
 
         Finds the players whose vaults change: the player, and the owner of
         the target of each due arrival the player sent. Locks the vaults of
@@ -1016,7 +993,9 @@ class PlanetService:
         due_sent = self._repository.get_due_outbound_arrivals(user_id, self._now)
         due_incoming = self._repository.get_due_incoming_arrivals(user_id, self._now)
         due_returns = self._repository.get_due_returns(user_id, self._now)
-        if not due_sent and not due_incoming and not due_returns:
+        research = self._repository.get_research(user_id)
+        research_due = research is not None and research.finishes_at <= self._now
+        if not due_sent and not due_incoming and not due_returns and not research_due:
             return
 
         target_owners = {
@@ -1034,40 +1013,70 @@ class PlanetService:
             if row is not None:
                 vault_rows[planet_id] = row
 
-        self._complete_due_fleets_locked(user_id, vault_rows)
+        self._complete_due_events_locked(user_id, players, vault_rows)
         self._repository.commit()
 
-    def _complete_due_fleets_locked(
-        self, user_id: UUID, vault_rows: dict[UUID, StoredVault]
+    def _complete_due_events_locked(
+        self, user_id: UUID, players: set[UUID], vault_rows: dict[UUID, StoredVault]
     ) -> None:
-        """Complete the fleet events that are due, with the vault locks held.
-        The caller commits.
+        """Complete the due building upgrades, research, arrivals, and returns
+        of the locked players, with the vault locks held, in the order of
+        their time. The caller commits.
 
-        Reads the fleets again, now that the locks are held, so a fleet that
-        another request already completed while this one waited is not
-        completed twice. Completes the events in the order of their time: an
-        arrival stores the target vault up to its time and adds the cargo; a
-        return adds the ships to the start planet and deletes the fleet.
+        Reads the fleets and the research again, now that the locks are held,
+        so an event that another request already completed while this one
+        waited is not completed twice.
         """
         due_sent = self._repository.get_due_outbound_arrivals(user_id, self._now)
         due_incoming = self._repository.get_due_incoming_arrivals(user_id, self._now)
         due_returns = self._repository.get_due_returns(user_id, self._now)
-
         arrivals = list({fleet.id: fleet for fleet in (*due_sent, *due_incoming)}.values())
-        events: list[tuple[datetime, bool, DueFleet]] = [
-            (fleet.arrives_at, True, fleet) for fleet in arrivals
-        ] + [(fleet.returns_at, False, fleet) for fleet in due_returns]
-        events.sort(key=lambda event: event[0])
 
-        for _, is_arrival, fleet in events:
-            if is_arrival:
-                vault_row = vault_rows.get(fleet.target_planet_id)
-                if vault_row is not None:
-                    vault_rows[fleet.target_planet_id] = self._complete_fleet_arrival(
-                        fleet, vault_row
-                    )
-            else:
-                self._complete_fleet_return(fleet)
+        planet_owner = {
+            planet_id: player
+            for player in players
+            for planet_id in self._repository.list_planet_ids_for_user(player)
+        }
+
+        def complete_building(planet_id: UUID) -> None:
+            vault_row = vault_rows.get(planet_id)
+            if vault_row is None:
+                return
+            owner = planet_owner.get(planet_id)
+            tech_levels = self._repository.get_technology_levels(owner) if owner is not None else {}
+            vault_rows[planet_id], _ = self._complete_due_locked(planet_id, vault_row, tech_levels)
+
+        def complete_research(player: UUID) -> None:
+            player_vault_rows = {
+                planet_id: row
+                for planet_id, row in vault_rows.items()
+                if planet_owner.get(planet_id) == player
+            }
+            vault_rows.update(self._complete_due_research_locked(player, player_vault_rows))
+
+        def complete_arrival(fleet: DueFleet) -> None:
+            vault_row = vault_rows.get(fleet.target_planet_id)
+            if vault_row is not None:
+                vault_rows[fleet.target_planet_id] = self._complete_fleet_arrival(fleet, vault_row)
+
+        # (time, the tie-break order of docs/adr/0119 step 4, the action).
+        events: list[tuple[datetime, int, Callable[[], None]]] = []
+        for planet_id in vault_rows:
+            construction = self._repository.get_construction(planet_id)
+            if construction is not None and construction.finishes_at <= self._now:
+                events.append((construction.finishes_at, 0, partial(complete_building, planet_id)))
+        for player in players:
+            player_research = self._repository.get_research(player)
+            if player_research is not None and player_research.finishes_at <= self._now:
+                events.append((player_research.finishes_at, 1, partial(complete_research, player)))
+        for fleet in arrivals:
+            events.append((fleet.arrives_at, 2, partial(complete_arrival, fleet)))
+        for fleet in due_returns:
+            events.append((fleet.returns_at, 3, partial(self._complete_fleet_return, fleet)))
+        events.sort(key=lambda event: (event[0], event[1]))
+
+        for _, _, action in events:
+            action()
 
     def _complete_fleet_arrival(self, fleet: DueFleet, vault_row: StoredVault) -> StoredVault:
         """Store the target vault up to the arrival, add the cargo, and set

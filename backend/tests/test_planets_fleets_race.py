@@ -28,6 +28,7 @@ from app.modules.planets._internal.repository import PlanetRepository
 from app.shared.db import get_engine, get_session
 from app.shared.orm.fleets import FleetRow, FleetShipRow
 from app.shared.orm.planets import PlanetRow
+from app.shared.orm.research import ResearchRow, TechnologyRow
 from app.shared.orm.users import UserRow
 from app.shared.orm.vaults import VaultRow
 
@@ -125,6 +126,11 @@ def session_dependency_for(engine: Engine) -> Callable[[], Iterator[Session]]:
 def app_for(engine: Engine, when: datetime, user_id: UUID) -> FastAPI:
     """A fresh app bound to the engine, acting as the given user at the given time.
 
+    Build it in the main thread, before the threads start. FastAPI builds the
+    state of each route lazily, at the first request, and that build is not
+    thread-safe (warnings.catch_warnings). A request to an unknown path makes
+    the router build each route here, so the threads only use them.
+
     Each thread gets its own app and dependency_overrides dict, so threads
     never mutate shared state concurrently.
     """
@@ -132,6 +138,8 @@ def app_for(engine: Engine, when: datetime, user_id: UUID) -> FastAPI:
     app.dependency_overrides[get_session] = session_dependency_for(engine)
     app.dependency_overrides[get_current_time] = lambda: when
     app.dependency_overrides[get_current_user_id] = lambda: user_id
+    with TestClient(app) as client:
+        client.get("/warm-up-each-route")
     return app
 
 
@@ -162,16 +170,19 @@ def test_two_reads_after_an_arrival_add_the_cargo_exactly_once(
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
-    def read_as(user_id: UUID, planet_id: UUID) -> None:
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
         barrier.wait()
-        app = app_for(engine, BASE_TIME, user_id)
         with TestClient(app) as client:
             response = client.get(f"/planets/{planet_id}/vault")
         statuses.append(response.status_code)
 
     threads = [
-        threading.Thread(target=read_as, args=(sender_id, start_planet_id)),
-        threading.Thread(target=read_as, args=(target_id, target_planet_id)),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, sender_id), start_planet_id)
+        ),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, target_id), target_planet_id)
+        ),
     ]
     try:
         for thread in threads:
@@ -187,9 +198,7 @@ def test_two_reads_after_an_arrival_add_the_cargo_exactly_once(
             assert vault is not None
             assert vault.metal == 1000
             fleet = (
-                check.query(FleetRow)
-                .filter(FleetRow.target_planet_id == target_planet_id)
-                .one()
+                check.query(FleetRow).filter(FleetRow.target_planet_id == target_planet_id).one()
             )
             assert fleet.delivered is True
             assert fleet.metal == 0
@@ -242,16 +251,15 @@ def test_two_players_sending_to_each_other_do_not_deadlock_and_each_cargo_arrive
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
-    def read_as(user_id: UUID, planet_id: UUID) -> None:
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
         barrier.wait()
-        app = app_for(engine, BASE_TIME, user_id)
         with TestClient(app) as client:
             response = client.get(f"/planets/{planet_id}/vault")
         statuses.append(response.status_code)
 
     threads = [
-        threading.Thread(target=read_as, args=(user_a, planet_a)),
-        threading.Thread(target=read_as, args=(user_b, planet_b)),
+        threading.Thread(target=read_as, args=(app_for(engine, BASE_TIME, user_a), planet_a)),
+        threading.Thread(target=read_as, args=(app_for(engine, BASE_TIME, user_b), planet_b)),
     ]
     try:
         for thread in threads:
@@ -286,6 +294,101 @@ def test_two_players_sending_to_each_other_do_not_deadlock_and_each_cargo_arrive
         try:
             cleanup.execute(delete(PlanetRow).where(PlanetRow.id.in_([planet_a, planet_b])))
             cleanup.execute(delete(UserRow).where(UserRow.id.in_([user_a, user_b])))
+            cleanup.commit()
+        finally:
+            cleanup.close()
+
+
+def test_a_due_arrival_and_a_due_research_read_at_the_same_time_each_complete_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A read of the sender and a read of the target owner race, with a due
+    arrival on the target's planet and a due research of the target owner.
+    Neither read must deadlock, the technology level must rise exactly once,
+    and the cargo must arrive exactly once (docs/adr/0119 step 4, issue #96).
+    """
+    patch_lock_with_delay(monkeypatch)
+    engine = get_engine()
+
+    setup = Session(engine)
+    try:
+        sender_id = make_user(setup)
+        target_id = make_user(setup)
+        start_planet_id = make_planet(setup, sender_id)
+        target_planet_id = make_planet(setup, target_id)
+        make_fleet(
+            setup,
+            user_id=sender_id,
+            start_planet_id=start_planet_id,
+            target_planet_id=target_planet_id,
+            metal=1000,
+            arrives_at=BASE_TIME - timedelta(seconds=10),
+        )
+        setup.add(
+            ResearchRow(
+                user_id=target_id,
+                kind="energy_technology",
+                planet_id=target_planet_id,
+                finishes_at=BASE_TIME - timedelta(seconds=10),
+            )
+        )
+        setup.commit()
+    finally:
+        setup.close()
+
+    statuses: list[int] = []
+    barrier = threading.Barrier(2)
+
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
+        barrier.wait()
+        with TestClient(app) as client:
+            response = client.get(f"/planets/{planet_id}/vault")
+        statuses.append(response.status_code)
+
+    threads = [
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, sender_id), start_planet_id)
+        ),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, target_id), target_planet_id)
+        ),
+    ]
+    try:
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=10)
+        assert all(not thread.is_alive() for thread in threads), (
+            "a thread is still blocked: deadlock"
+        )
+
+        assert statuses == [200, 200]
+
+        check = Session(engine)
+        try:
+            vault = check.get(VaultRow, target_planet_id)
+            assert vault is not None
+            assert vault.metal == 1000
+            fleet = (
+                check.query(FleetRow).filter(FleetRow.target_planet_id == target_planet_id).one()
+            )
+            assert fleet.delivered is True
+            assert fleet.metal == 0
+            technology = check.get(TechnologyRow, (target_id, "energy_technology"))
+            assert technology is not None
+            assert technology.level == 1
+            assert check.get(ResearchRow, target_id) is None
+        finally:
+            check.close()
+    finally:
+        cleanup = Session(engine)
+        try:
+            cleanup.execute(delete(ResearchRow).where(ResearchRow.user_id == target_id))
+            cleanup.execute(delete(TechnologyRow).where(TechnologyRow.user_id == target_id))
+            cleanup.execute(
+                delete(PlanetRow).where(PlanetRow.id.in_([start_planet_id, target_planet_id]))
+            )
+            cleanup.execute(delete(UserRow).where(UserRow.id.in_([sender_id, target_id])))
             cleanup.commit()
         finally:
             cleanup.close()
