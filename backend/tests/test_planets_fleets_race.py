@@ -126,6 +126,11 @@ def session_dependency_for(engine: Engine) -> Callable[[], Iterator[Session]]:
 def app_for(engine: Engine, when: datetime, user_id: UUID) -> FastAPI:
     """A fresh app bound to the engine, acting as the given user at the given time.
 
+    Build it in the main thread, before the threads start. FastAPI builds the
+    state of each route lazily, at the first request, and that build is not
+    thread-safe (warnings.catch_warnings). A request to an unknown path makes
+    the router build each route here, so the threads only use them.
+
     Each thread gets its own app and dependency_overrides dict, so threads
     never mutate shared state concurrently.
     """
@@ -133,6 +138,8 @@ def app_for(engine: Engine, when: datetime, user_id: UUID) -> FastAPI:
     app.dependency_overrides[get_session] = session_dependency_for(engine)
     app.dependency_overrides[get_current_time] = lambda: when
     app.dependency_overrides[get_current_user_id] = lambda: user_id
+    with TestClient(app) as client:
+        client.get("/warm-up-each-route")
     return app
 
 
@@ -163,16 +170,19 @@ def test_two_reads_after_an_arrival_add_the_cargo_exactly_once(
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
-    def read_as(user_id: UUID, planet_id: UUID) -> None:
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
         barrier.wait()
-        app = app_for(engine, BASE_TIME, user_id)
         with TestClient(app) as client:
             response = client.get(f"/planets/{planet_id}/vault")
         statuses.append(response.status_code)
 
     threads = [
-        threading.Thread(target=read_as, args=(sender_id, start_planet_id)),
-        threading.Thread(target=read_as, args=(target_id, target_planet_id)),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, sender_id), start_planet_id)
+        ),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, target_id), target_planet_id)
+        ),
     ]
     try:
         for thread in threads:
@@ -188,9 +198,7 @@ def test_two_reads_after_an_arrival_add_the_cargo_exactly_once(
             assert vault is not None
             assert vault.metal == 1000
             fleet = (
-                check.query(FleetRow)
-                .filter(FleetRow.target_planet_id == target_planet_id)
-                .one()
+                check.query(FleetRow).filter(FleetRow.target_planet_id == target_planet_id).one()
             )
             assert fleet.delivered is True
             assert fleet.metal == 0
@@ -243,16 +251,15 @@ def test_two_players_sending_to_each_other_do_not_deadlock_and_each_cargo_arrive
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
-    def read_as(user_id: UUID, planet_id: UUID) -> None:
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
         barrier.wait()
-        app = app_for(engine, BASE_TIME, user_id)
         with TestClient(app) as client:
             response = client.get(f"/planets/{planet_id}/vault")
         statuses.append(response.status_code)
 
     threads = [
-        threading.Thread(target=read_as, args=(user_a, planet_a)),
-        threading.Thread(target=read_as, args=(user_b, planet_b)),
+        threading.Thread(target=read_as, args=(app_for(engine, BASE_TIME, user_a), planet_a)),
+        threading.Thread(target=read_as, args=(app_for(engine, BASE_TIME, user_b), planet_b)),
     ]
     try:
         for thread in threads:
@@ -332,16 +339,19 @@ def test_a_due_arrival_and_a_due_research_read_at_the_same_time_each_complete_on
     statuses: list[int] = []
     barrier = threading.Barrier(2)
 
-    def read_as(user_id: UUID, planet_id: UUID) -> None:
+    def read_as(app: FastAPI, planet_id: UUID) -> None:
         barrier.wait()
-        app = app_for(engine, BASE_TIME, user_id)
         with TestClient(app) as client:
             response = client.get(f"/planets/{planet_id}/vault")
         statuses.append(response.status_code)
 
     threads = [
-        threading.Thread(target=read_as, args=(sender_id, start_planet_id)),
-        threading.Thread(target=read_as, args=(target_id, target_planet_id)),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, sender_id), start_planet_id)
+        ),
+        threading.Thread(
+            target=read_as, args=(app_for(engine, BASE_TIME, target_id), target_planet_id)
+        ),
     ]
     try:
         for thread in threads:
@@ -360,9 +370,7 @@ def test_a_due_arrival_and_a_due_research_read_at_the_same_time_each_complete_on
             assert vault is not None
             assert vault.metal == 1000
             fleet = (
-                check.query(FleetRow)
-                .filter(FleetRow.target_planet_id == target_planet_id)
-                .one()
+                check.query(FleetRow).filter(FleetRow.target_planet_id == target_planet_id).one()
             )
             assert fleet.delivered is True
             assert fleet.metal == 0
